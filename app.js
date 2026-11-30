@@ -164,14 +164,18 @@ const hasLegacy = () => Object.values(stratMap).some(s => s.virtual && s.legacyT
 
 // ── DD Engine ──────────────────────────────────────────────────────────────
 function computeDD(arr) {
-  let run = 0, peak = 0, wasDD = false;
+  // ₹ drawdown on the running total, and a separate per-lot curve:
+  // each day adds its own net / its own lots, so a lot-size change never rescales past days
+  let run = 0, peak = 0, runPl = 0, peakPl = 0, wasDD = false;
   return arr.map(t => {
     run += net(t);
     if (run > peak) peak = run;
+    if (t.lots > 0) runPl += net(t) / t.lots;
+    if (runPl > peakPl) peakPl = runPl;
     const dd = Math.min(0, run - peak);
+    const ddpl = Math.min(0, runPl - peakPl);
     const normalize = wasDD && dd === 0;
     wasDD = dd < 0;
-    const ddpl = dd < 0 && t.lots > 0 ? dd / t.lots : 0;
     return { run, peak, dd, ddpl, normalize };
   });
 }
