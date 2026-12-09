@@ -694,6 +694,164 @@ function renderAdjustments() {
   }).join(''));
 }
 
+// ── Real P&L vault ───────────────────────────────────────────────────────────
+// Previous losses + month-wise interest, encrypted in the browser with the
+// passcode (PBKDF2 → AES-GCM). Only ciphertext is stored, on users/{uid}.vault,
+// so no other account can read it. The passcode itself is never stored.
+// Forgetting the passcode means the vault can't be opened.
+let vault = null;               // { key, salt, data:{losses:[],interest:[]} } while unlocked
+let vaultTimer = null;
+const VAULT_IDLE_MS = 5 * 60 * 1000;
+const b64 = buf => btoa(String.fromCharCode(...new Uint8Array(buf)));
+const unb64 = str => Uint8Array.from(atob(str), c => c.charCodeAt(0));
+
+async function vaultKey(pass, salt) {
+  const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(pass), 'PBKDF2', false, ['deriveKey']);
+  return crypto.subtle.deriveKey({ name: 'PBKDF2', salt, iterations: 250000, hash: 'SHA-256' },
+    base, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+}
+async function vaultRecord() {
+  const snap = await getDoc(doc(db, 'users', me.uid));
+  return snap.exists() ? snap.data().vault || null : null;
+}
+async function vaultSave() {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, vault.key, new TextEncoder().encode(JSON.stringify(vault.data)));
+  await updateDoc(doc(db, 'users', me.uid), { vault: { v: 1, salt: b64(vault.salt), iv: b64(iv), ct: b64(ct) } });
+}
+function lockVault() {
+  vault = null;
+  clearTimeout(vaultTimer);
+  if (curPage === 'realpnl') renderVault();
+}
+function touchVault() { clearTimeout(vaultTimer); vaultTimer = setTimeout(lockVault, VAULT_IDLE_MS); }
+document.addEventListener('visibilitychange', () => { if (document.hidden && vault) lockVault(); });
+
+async function renderVault() {
+  const body = document.getElementById('vault-body'), act = document.getElementById('vault-actions');
+  if (!body) return;
+  if (isRO()) { setHTML(act, ''); setHTML(body, `<div class="empty-cell">Real P&amp;L is private to each account.</div>`); return; }
+  if (!vault) {
+    if (document.getElementById('v-pass')) return;   // lock form already showing; don't wipe what's typed
+    setHTML(act, '');
+    const exists = !!(await vaultRecord().catch(() => null));
+    setHTML(body, `<div class="tbl-card" style="max-width:420px;padding:24px">
+      <div style="font-size:13px;color:var(--t2);margin-bottom:16px">${exists ? 'Enter your passcode to open Real P&amp;L.' : 'Set a passcode for Real P&amp;L. It is not stored anywhere — if you forget it, this data cannot be recovered.'}</div>
+      <div class="mf"><label>Passcode</label><input type="password" id="v-pass" autocomplete="off" onkeydown="if(event.key==='Enter')unlockVault()"></div>
+      ${exists ? '' : `<div class="mf" style="margin-top:12px"><label>Confirm passcode</label><input type="password" id="v-pass2" autocomplete="off" onkeydown="if(event.key==='Enter')unlockVault()"></div>`}
+      <div id="v-err" style="color:var(--red);font-size:12px;min-height:18px;margin-top:8px"></div>
+      <button class="btn-primary" style="width:100%;margin-top:8px" onclick="unlockVault()">${exists ? 'Unlock' : 'Set passcode'}</button>
+    </div>`);
+    setTimeout(() => document.getElementById('v-pass')?.focus(), 50);
+    return;
+  }
+  touchVault();
+  const d = vault.data, a = accountTotals();
+  const lossTotal = d.losses.reduce((x, l) => x + l.amount, 0);
+  const intTotal = d.interest.reduce((x, i) => x + i.amount, 0);
+  const real = a.allTimeNet - lossTotal - intTotal;
+  setHTML(act, `<button class="btn-ghost" onclick="changeVaultPass()">Change passcode</button><button class="btn-ghost" onclick="lockVaultNow()">Lock</button>`);
+
+  // month-wise: journal net (trades + adjustments) minus that month's interest
+  const months = {};
+  const bump = (m, k, v) => { months[m] = months[m] || { j: 0, i: 0 }; months[m][k] += v; };
+  trades.forEach(t => bump(t.date.slice(0, 7), 'j', net(t)));
+  adjustments.forEach(x => bump(x.date.slice(0, 7), 'j', x.amount || 0));
+  d.interest.forEach(i => bump(i.month, 'i', i.amount));
+  let cum = -lossTotal;
+  const rows = Object.keys(months).sort().map(m => {
+    const r = months[m], realM = r.j - r.i; cum += realM;
+    return `<tr><td class="mono">${esc(m)}</td><td class="mono ${pc(r.j)}">${sig(r.j)}</td>
+      <td class="mono">${r.i ? '−' + inr(r.i) : '—'}</td><td class="mono ${pc(realM)}">${sig(realM)}</td><td class="mono ${pc(cum)}">${sig(cum)}</td></tr>`;
+  });
+
+  setHTML(body, `<div class="kpi-grid" id="kpi-vault"></div>
+    <div class="tbl-card"><div class="dx-card-hd" style="padding:16px 16px 0"><span class="dx-sec-t">Month-wise</span><span class="tag">running total starts at −previous losses</span></div>
+      <table><thead><tr><th>Month</th><th>Journal net</th><th>Interest paid</th><th>Real net</th><th>Running real P&amp;L</th></tr></thead>
+      <tbody>${rows.join('') || emptyRow(5, 'No trades yet')}</tbody></table></div>
+    <div class="tbl-card"><div class="dx-card-hd" style="padding:16px 16px 0"><span class="dx-sec-t">Interest paid</span><button class="btn-ghost" onclick="vaultAdd('interest')">+ Add month</button></div>
+      <table><thead><tr><th>Month</th><th>Amount</th><th>Note</th><th></th></tr></thead><tbody>${
+        [...d.interest].sort((x, y) => y.month.localeCompare(x.month)).map(i => `<tr><td class="mono">${esc(i.month)}</td><td class="mono vneg">−${inr(i.amount)}</td><td style="color:var(--t3);font-size:12px">${esc(i.note) || '—'}</td><td><button class="del-btn" onclick="vaultDel('interest','${i.id}')">×</button></td></tr>`).join('') || emptyRow(4, 'No interest entries yet')}</tbody></table></div>
+    <div class="tbl-card"><div class="dx-card-hd" style="padding:16px 16px 0"><span class="dx-sec-t">Previous losses</span><button class="btn-ghost" onclick="vaultAdd('losses')">+ Add loss</button></div>
+      <table><thead><tr><th>Date</th><th>Amount</th><th>Note</th><th></th></tr></thead><tbody>${
+        [...d.losses].sort((x, y) => y.date.localeCompare(x.date)).map(l => `<tr><td class="mono">${esc(l.date)}</td><td class="mono vneg">−${inr(l.amount)}</td><td style="color:var(--t3);font-size:12px">${esc(l.note) || '—'}</td><td><button class="del-btn" onclick="vaultDel('losses','${l.id}')">×</button></td></tr>`).join('') || emptyRow(4, 'No previous losses yet')}</tbody></table></div>`);
+  renderKPIs('kpi-vault', [
+    { label: 'Real P&L', value: sig(real), valCls: real >= 0 ? 'kpi-pos' : 'kpi-neg', sub: 'After losses and interest' },
+    { label: 'Journal net', value: sig(a.allTimeNet), valCls: a.allTimeNet >= 0 ? 'kpi-pos' : 'kpi-neg', sub: 'Trades after taxes + adjustments' },
+    { label: 'Previous losses', value: lossTotal ? '−' + inr(lossTotal) : '₹0.00', valCls: lossTotal ? 'kpi-neg' : 'kpi-neu', sub: d.losses.length + ' entries' },
+    { label: 'Interest paid', value: intTotal ? '−' + inr(intTotal) : '₹0.00', valCls: intTotal ? 'kpi-neg' : 'kpi-neu', sub: d.interest.length + ' months' },
+  ]);
+}
+
+window.unlockVault = async function () {
+  const pass = document.getElementById('v-pass').value, err = document.getElementById('v-err');
+  const confirmEl = document.getElementById('v-pass2');
+  if (pass.length < 4) { err.textContent = 'Use at least 4 characters'; return; }
+  try {
+    const rec = await vaultRecord();
+    if (!rec) {
+      if (!confirmEl || confirmEl.value !== pass) { err.textContent = 'Passcodes do not match'; return; }
+      const salt = crypto.getRandomValues(new Uint8Array(16));
+      vault = { key: await vaultKey(pass, salt), salt, data: { losses: [], interest: [] } };
+      await vaultSave();
+    } else {
+      const salt = unb64(rec.salt), key = await vaultKey(pass, salt);
+      const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(rec.iv) }, key, unb64(rec.ct));
+      vault = { key, salt, data: JSON.parse(new TextDecoder().decode(plain)) };
+    }
+    renderVault();
+  } catch (e) {
+    vault = null;
+    err.textContent = e && e.name === 'OperationError' ? 'Wrong passcode' : 'Could not open: ' + (e.message || e);
+  }
+};
+window.lockVaultNow = () => lockVault();
+
+window.vaultAdd = function (kind) {
+  if (!vault) return;
+  const isInt = kind === 'interest';
+  openModal(isInt ? 'Add interest' : 'Add previous loss', `
+    <div class="mrow">
+      <div class="mf"><label>${isInt ? 'Month' : 'Date'}</label><input type="${isInt ? 'month' : 'date'}" id="v-when" value="${isInt ? today().slice(0, 7) : today()}"></div>
+      <div class="mf"><label>Amount (₹)</label><input type="number" id="v-amt" min="0" step="0.01" placeholder="e.g. 2500"></div>
+    </div>
+    <div class="mf"><label>Note <em>(optional)</em></label><input type="text" id="v-note"></div>`,
+    `<button class="btn-ghost" onclick="closeModal()">Cancel</button><button class="btn-primary" onclick="vaultSaveEntry('${kind}')">Save</button>`);
+};
+window.vaultSaveEntry = async function (kind) {
+  const when = document.getElementById('v-when').value, amount = Math.abs(parseFloat(document.getElementById('v-amt').value));
+  if (!when || !amount) { showToast('Enter a date and an amount'); return; }
+  const note = document.getElementById('v-note').value.trim();
+  const id = Date.now().toString(36);
+  vault.data[kind].push(kind === 'interest' ? { id, month: when, amount, note } : { id, date: when, amount, note });
+  try { await vaultSave(); closeModal(); renderVault(); }
+  catch (e) { vault.data[kind] = vault.data[kind].filter(x => x.id !== id); showToast('Save failed: ' + (e.message || e)); }
+};
+window.vaultDel = async function (kind, id) {
+  if (!vault || !confirm('Delete this entry?')) return;
+  const before = vault.data[kind];
+  vault.data[kind] = before.filter(x => x.id !== id);
+  try { await vaultSave(); renderVault(); }
+  catch (e) { vault.data[kind] = before; showToast('Delete failed: ' + (e.message || e)); }
+};
+window.changeVaultPass = function () {
+  if (!vault) return;
+  openModal('Change passcode', `
+    <div class="mf"><label>New passcode</label><input type="password" id="v-np1" autocomplete="off"></div>
+    <div class="mf"><label>Confirm new passcode</label><input type="password" id="v-np2" autocomplete="off"></div>`,
+    `<button class="btn-ghost" onclick="closeModal()">Cancel</button><button class="btn-primary" onclick="saveVaultPass()">Change</button>`);
+};
+window.saveVaultPass = async function () {
+  const p1 = document.getElementById('v-np1').value, p2 = document.getElementById('v-np2').value;
+  if (p1.length < 4) { showToast('Use at least 4 characters'); return; }
+  if (p1 !== p2) { showToast('Passcodes do not match'); return; }
+  const old = { key: vault.key, salt: vault.salt };
+  vault.salt = crypto.getRandomValues(new Uint8Array(16));
+  vault.key = await vaultKey(p1, vault.salt);
+  try { await vaultSave(); closeModal(); showToast('Passcode changed'); }
+  catch (e) { Object.assign(vault, old); showToast('Change failed: ' + (e.message || e)); }
+};
+
 // ── Charts ─────────────────────────────────────────────────────────────────
 function killChart(id) { if (charts[id]) { charts[id].destroy(); delete charts[id]; } }
 function lineDS(data, color) {
@@ -777,6 +935,7 @@ function renderAll() {
   if (curPage === 'portfolio-detail') renderPortfolioDetail();
   if (curPage === 'charts') renderCharts();
   if (curPage === 'reports') renderReports();
+  if (curPage === 'realpnl') renderVault();
 }
 
 // ── Navigation ───────────────────────────────────────────────────────────────
@@ -792,6 +951,7 @@ function goPage(name) {
   if (name === 'portfolio-detail') renderPortfolioDetail();
   if (name === 'accounts') renderAccounts();
   if (name === 'reports') renderReports();
+  if (name === 'realpnl') renderVault(); else lockVault();
   closeDrawer();
   document.getElementById('content').scrollTop = 0;
 }

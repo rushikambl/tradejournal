@@ -96,6 +96,10 @@
         Adjustments
         <kbd class="kb">A</kbd>
       </button>
+      <button class="sb-item" data-page="realpnl" onclick="goPage('realpnl')">
+        <svg width="15" height="15" viewBox="0 0 15 15" fill="none"><rect x="2.5" y="6.5" width="10" height="7" rx="1.5" stroke="currentColor" stroke-width="1.4"/><path d="M5 6.5V4.5a2.5 2.5 0 0 1 5 0v2" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+        Real P&amp;L
+      </button>
 
       <div class="sb-grp" data-page="accounts" style="display:none">Team</div>
       <button class="sb-item" data-page="accounts" onclick="goPage('accounts')" style="display:none">
@@ -356,6 +360,18 @@
         <div class="tbl-card">
           <table><thead><tr><th class="tc">#</th><th>Date</th><th>Actual P&amp;L Entered</th><th>Adjustment</th><th>Account Net After</th><th>Note</th><th></th></tr></thead><tbody id="tbody-adj"></tbody></table>
         </div>
+      </div>
+
+      <!-- REAL P&L (passcode-locked, encrypted in the browser) -->
+      <div class="page" id="page-realpnl">
+        <div class="sec-head">
+          <div class="pg-head" style="margin:0">
+            <div class="pg-title">Real P&amp;L</div>
+            <div class="pg-sub">Journal net minus previous losses and interest paid · private, opens with your passcode</div>
+          </div>
+          <div class="sec-head-r" id="vault-actions"></div>
+        </div>
+        <div id="vault-body"></div>
       </div>
 
       <!-- ACCOUNTS -->
