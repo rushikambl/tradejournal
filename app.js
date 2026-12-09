@@ -737,12 +737,12 @@ async function renderVault() {
     const exists = !!(await vaultRecord().catch(() => null));
     setHTML(body, `<div class="tbl-card" style="max-width:420px;padding:24px">
       <div style="font-size:13px;color:var(--t2);margin-bottom:16px">${exists ? 'Enter your passcode to open Real P&amp;L.' : 'Set a passcode for Real P&amp;L. It is not stored anywhere — if you forget it, this data cannot be recovered.'}</div>
-      <div class="mf"><label>Passcode</label><input type="password" id="v-pass" autocomplete="off" onkeydown="if(event.key==='Enter')unlockVault()"></div>
-      ${exists ? '' : `<div class="mf" style="margin-top:12px"><label>Confirm passcode</label><input type="password" id="v-pass2" autocomplete="off" onkeydown="if(event.key==='Enter')unlockVault()"></div>`}
+      <div class="mf"><label>Passcode</label><input type="password" id="v-pass" autocomplete="new-password" name="tj-vault-pass" data-lpignore="true" data-1p-ignore onkeydown="if(event.key==='Enter')unlockVault()"></div>
+      ${exists ? '' : `<div class="mf" style="margin-top:12px"><label>Confirm passcode</label><input type="password" id="v-pass2" autocomplete="new-password" name="tj-vault-pass2" data-lpignore="true" data-1p-ignore onkeydown="if(event.key==='Enter')unlockVault()"></div>`}
       <div id="v-err" style="color:var(--red);font-size:12px;min-height:18px;margin-top:8px"></div>
       <button class="btn-primary" style="width:100%;margin-top:8px" onclick="unlockVault()">${exists ? 'Unlock' : 'Set passcode'}</button>
     </div>`);
-    setTimeout(() => document.getElementById('v-pass')?.focus(), 50);
+    setTimeout(() => { ['v-pass', 'v-pass2'].forEach(id => { const el = document.getElementById(id); if (el) el.value = ''; }); document.getElementById('v-pass')?.focus(); }, 300);
     return;
   }
   touchVault();
@@ -837,8 +837,8 @@ window.vaultDel = async function (kind, id) {
 window.changeVaultPass = function () {
   if (!vault) return;
   openModal('Change passcode', `
-    <div class="mf"><label>New passcode</label><input type="password" id="v-np1" autocomplete="off"></div>
-    <div class="mf"><label>Confirm new passcode</label><input type="password" id="v-np2" autocomplete="off"></div>`,
+    <div class="mf"><label>New passcode</label><input type="password" id="v-np1" autocomplete="new-password" data-lpignore="true" data-1p-ignore></div>
+    <div class="mf"><label>Confirm new passcode</label><input type="password" id="v-np2" autocomplete="new-password" data-lpignore="true" data-1p-ignore></div>`,
     `<button class="btn-ghost" onclick="closeModal()">Cancel</button><button class="btn-primary" onclick="saveVaultPass()">Change</button>`);
 };
 window.saveVaultPass = async function () {
