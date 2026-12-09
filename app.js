@@ -727,6 +727,11 @@ function lockVault() {
 function touchVault() { clearTimeout(vaultTimer); vaultTimer = setTimeout(lockVault, VAULT_IDLE_MS); }
 document.addEventListener('visibilitychange', () => { if (document.hidden && vault) lockVault(); });
 
+const RP_LOCK_SVG = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>';
+const RP_DEL_SVG = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>';
+const rpMonth = m => new Date(m + '-01T00:00:00').toLocaleDateString('en-IN', { month: 'short', year: 'numeric' });
+const rpDate = dt => new Date(dt + 'T00:00:00').toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' });
+
 async function renderVault() {
   const body = document.getElementById('vault-body'), act = document.getElementById('vault-actions');
   if (!body) return;
@@ -735,12 +740,15 @@ async function renderVault() {
     if (document.getElementById('v-pass')) return;   // lock form already showing; don't wipe what's typed
     setHTML(act, '');
     const exists = !!(await vaultRecord().catch(() => null));
-    setHTML(body, `<div class="tbl-card" style="max-width:420px;padding:24px">
-      <div style="font-size:13px;color:var(--t2);margin-bottom:16px">${exists ? 'Enter your passcode to open Real P&amp;L.' : 'Set a passcode for Real P&amp;L. It is not stored anywhere — if you forget it, this data cannot be recovered.'}</div>
-      <div class="mf"><label>Passcode</label><input type="password" id="v-pass" autocomplete="new-password" name="tj-vault-pass" data-lpignore="true" data-1p-ignore onkeydown="if(event.key==='Enter')unlockVault()"></div>
-      ${exists ? '' : `<div class="mf" style="margin-top:12px"><label>Confirm passcode</label><input type="password" id="v-pass2" autocomplete="new-password" name="tj-vault-pass2" data-lpignore="true" data-1p-ignore onkeydown="if(event.key==='Enter')unlockVault()"></div>`}
-      <div id="v-err" style="color:var(--red);font-size:12px;min-height:18px;margin-top:8px"></div>
-      <button class="btn-primary" style="width:100%;margin-top:8px" onclick="unlockVault()">${exists ? 'Unlock' : 'Set passcode'}</button>
+    setHTML(body, `<div class="rl-lock">
+      <div class="rl-lock-ic" aria-hidden="true">${RP_LOCK_SVG}</div>
+      <div class="rl-lock-t">${exists ? 'Real P&amp;L is locked' : 'Set a passcode'}</div>
+      <p class="rl-lock-s">${exists ? 'Enter your passcode to see it' : 'Only you will see Real P&amp;L. The passcode is not stored anywhere, so if you forget it this data cannot be recovered.'}</p>
+      <label class="rl-lbl" for="v-pass">Passcode</label>
+      <input class="rl-in" type="password" id="v-pass" autocomplete="new-password" name="tj-vault-pass" data-lpignore="true" data-1p-ignore onkeydown="if(event.key==='Enter')unlockVault()">
+      ${exists ? '' : `<label class="rl-lbl" for="v-pass2">Confirm passcode</label><input class="rl-in" type="password" id="v-pass2" autocomplete="new-password" name="tj-vault-pass2" data-lpignore="true" data-1p-ignore onkeydown="if(event.key==='Enter')unlockVault()">`}
+      <div id="v-err" class="rl-err" role="alert"></div>
+      <button class="rl-btn" onclick="unlockVault()">${exists ? 'Unlock' : 'Set passcode'}</button>
     </div>`);
     setTimeout(() => { ['v-pass', 'v-pass2'].forEach(id => { const el = document.getElementById(id); if (el) el.value = ''; }); document.getElementById('v-pass')?.focus(); }, 300);
     return;
@@ -750,7 +758,7 @@ async function renderVault() {
   const lossTotal = d.losses.reduce((x, l) => x + l.amount, 0);
   const intTotal = d.interest.reduce((x, i) => x + i.amount, 0);
   const real = a.allTimeNet - lossTotal - intTotal;
-  setHTML(act, `<button class="btn-ghost" onclick="changeVaultPass()">Change passcode</button><button class="btn-ghost" onclick="lockVaultNow()">Lock</button>`);
+  setHTML(act, `<button class="btn-ghost" onclick="changeVaultPass()">Change passcode</button><button class="btn-ghost rl-lockbtn" onclick="lockVaultNow()">${RP_LOCK_SVG}Lock</button>`);
 
   // month-wise: journal net (trades + adjustments) minus that month's interest
   const months = {};
@@ -761,26 +769,53 @@ async function renderVault() {
   let cum = -lossTotal;
   const rows = Object.keys(months).sort().map(m => {
     const r = months[m], realM = r.j - r.i; cum += realM;
-    return `<tr><td class="mono">${esc(m)}</td><td class="mono ${pc(r.j)}">${sig(r.j)}</td>
-      <td class="mono">${r.i ? '−' + inr(r.i) : '—'}</td><td class="mono ${pc(realM)}">${sig(realM)}</td><td class="mono ${pc(cum)}">${sig(cum)}</td></tr>`;
-  });
+    return `<tr><td>${esc(rpMonth(m))}</td><td class="${pc(r.j)}">${sig(r.j)}</td>
+      <td class="vneu">${r.i ? '−' + inr(r.i) : '—'}</td><td class="${pc(realM)}">${sig(realM)}</td><td class="${pc(cum)}">${sig(cum)}</td></tr>`;
+  }).reverse();
 
-  setHTML(body, `<div class="kpi-grid" id="kpi-vault"></div>
-    <div class="tbl-card"><div class="dx-card-hd" style="padding:16px 16px 0"><span class="dx-sec-t">Month-wise</span><span class="tag">running total starts at −previous losses</span></div>
-      <table><thead><tr><th>Month</th><th>Journal net</th><th>Interest paid</th><th>Real net</th><th>Running real P&amp;L</th></tr></thead>
-      <tbody>${rows.join('') || emptyRow(5, 'No trades yet')}</tbody></table></div>
-    <div class="tbl-card"><div class="dx-card-hd" style="padding:16px 16px 0"><span class="dx-sec-t">Interest paid</span><button class="btn-ghost" onclick="vaultAdd('interest')">+ Add month</button></div>
-      <table><thead><tr><th>Month</th><th>Amount</th><th>Note</th><th></th></tr></thead><tbody>${
-        [...d.interest].sort((x, y) => y.month.localeCompare(x.month)).map(i => `<tr><td class="mono">${esc(i.month)}</td><td class="mono vneg">−${inr(i.amount)}</td><td style="color:var(--t3);font-size:12px">${esc(i.note) || '—'}</td><td><button class="del-btn" onclick="vaultDel('interest','${i.id}')">×</button></td></tr>`).join('') || emptyRow(4, 'No interest entries yet')}</tbody></table></div>
-    <div class="tbl-card"><div class="dx-card-hd" style="padding:16px 16px 0"><span class="dx-sec-t">Previous losses</span><button class="btn-ghost" onclick="vaultAdd('losses')">+ Add loss</button></div>
-      <table><thead><tr><th>Date</th><th>Amount</th><th>Note</th><th></th></tr></thead><tbody>${
-        [...d.losses].sort((x, y) => y.date.localeCompare(x.date)).map(l => `<tr><td class="mono">${esc(l.date)}</td><td class="mono vneg">−${inr(l.amount)}</td><td style="color:var(--t3);font-size:12px">${esc(l.note) || '—'}</td><td><button class="del-btn" onclick="vaultDel('losses','${l.id}')">×</button></td></tr>`).join('') || emptyRow(4, 'No previous losses yet')}</tbody></table></div>`);
-  renderKPIs('kpi-vault', [
-    { label: 'Real P&L', value: sig(real), valCls: real >= 0 ? 'kpi-pos' : 'kpi-neg', sub: 'After losses and interest' },
-    { label: 'Journal net', value: sig(a.allTimeNet), valCls: a.allTimeNet >= 0 ? 'kpi-pos' : 'kpi-neg', sub: 'Trades after taxes + adjustments' },
-    { label: 'Previous losses', value: lossTotal ? '−' + inr(lossTotal) : '₹0.00', valCls: lossTotal ? 'kpi-neg' : 'kpi-neu', sub: d.losses.length + ' entries' },
-    { label: 'Interest paid', value: intTotal ? '−' + inr(intTotal) : '₹0.00', valCls: intTotal ? 'kpi-neg' : 'kpi-neu', sub: d.interest.length + ' months' },
-  ]);
+  // where the journal profit went: losses, interest, and what is left
+  const kept = Math.max(real, 0), whole = lossTotal + intTotal + kept;
+  const seg = (v, cls) => v > 0 ? `<span class="${cls}" style="flex:${v}"></span>` : '';
+  const share = a.allTimeNet > 0 ? Math.round(Math.min(lossTotal + intTotal, a.allTimeNet) / a.allTimeNet * 100) : null;
+  const list = (items, key, fmtWhen, kind, empty) => items.length
+    ? [...items].sort((x, y) => y[key].localeCompare(x[key])).map(it => `<li class="rl-row">
+        <div class="rl-row-l"><div class="rl-row-t">${esc(fmtWhen(it[key]))}</div>${it.note ? `<div class="rl-row-n">${esc(it.note)}</div>` : ''}</div>
+        <div class="rl-row-v">−${inr(it.amount)}</div>
+        <button class="rl-del" aria-label="Delete entry" onclick="vaultDel('${kind}','${it.id}')">${RP_DEL_SVG}</button></li>`).join('')
+    : `<li class="rl-empty">${empty}</li>`;
+
+  setHTML(body, `<section class="rl-stmt" aria-label="Real P&amp;L statement">
+      <div class="rl-stmt-l">
+        <div class="rl-cap">Real P&amp;L</div>
+        <div class="rl-big ${real >= 0 ? 'vpos' : 'vneg'}">${sig(real)}</div>
+        <div class="rl-cap2">${share === null ? 'Journal net after previous losses and interest' : `${share}% of journal profit went to losses and interest`}</div>
+        ${whole > 0 ? `<div class="rl-bar" role="img" aria-label="Losses, interest and what is left">${seg(lossTotal, 'rl-b-loss')}${seg(intTotal, 'rl-b-int')}${seg(kept, 'rl-b-kept')}</div>
+        <div class="rl-key">${lossTotal ? '<span><i class="rl-b-loss"></i>Losses</span>' : ''}${intTotal ? '<span><i class="rl-b-int"></i>Interest</span>' : ''}${kept ? '<span><i class="rl-b-kept"></i>Kept</span>' : ''}</div>` : ''}
+      </div>
+      <dl class="rl-recon">
+        <div><dt>Journal net<small>Trades after taxes and adjustments</small></dt><dd class="${pc(a.allTimeNet)}">${sig(a.allTimeNet)}</dd></div>
+        <div><dt>Previous losses<small>${d.losses.length} ${d.losses.length === 1 ? 'entry' : 'entries'}</small></dt><dd class="vneu">${lossTotal ? '−' + inr(lossTotal) : inr(0)}</dd></div>
+        <div><dt>Interest paid<small>${d.interest.length} ${d.interest.length === 1 ? 'month' : 'months'}</small></dt><dd class="vneu">${intTotal ? '−' + inr(intTotal) : inr(0)}</dd></div>
+        <div class="rl-total"><dt>Real P&amp;L</dt><dd class="${pc(real)}">${sig(real)}</dd></div>
+      </dl>
+    </section>
+    <div class="rl-grid">
+      <section class="rl-group rl-months">
+        <div class="rl-gh"><h3>By month</h3><span class="rl-gh-n">Running total starts at −${inr(lossTotal)}</span></div>
+        <div class="rl-tbl"><table><thead><tr><th>Month</th><th>Journal net</th><th>Interest</th><th>Real net</th><th>Running</th></tr></thead>
+        <tbody>${rows.join('') || emptyRow(5, 'No trades yet')}</tbody></table></div>
+      </section>
+      <div class="rl-side">
+        <section class="rl-group">
+          <div class="rl-gh"><h3>Interest paid</h3><button class="rl-add" onclick="vaultAdd('interest')">Add</button></div>
+          <ul class="rl-list">${list(d.interest, 'month', rpMonth, 'interest', 'No interest added')}</ul>
+        </section>
+        <section class="rl-group">
+          <div class="rl-gh"><h3>Previous losses</h3><button class="rl-add" onclick="vaultAdd('losses')">Add</button></div>
+          <ul class="rl-list">${list(d.losses, 'date', rpDate, 'losses', 'No previous losses added')}</ul>
+        </section>
+      </div>
+    </div>`);
 }
 
 window.unlockVault = async function () {
